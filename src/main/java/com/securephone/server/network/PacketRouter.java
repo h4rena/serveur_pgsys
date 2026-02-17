@@ -93,6 +93,15 @@ public class PacketRouter {
 			case CONTACT_LIST:
 				handleContactList(connection);
 				break;
+			case CONTACT_REQUEST:
+				handleContactRequest(data, connection);
+				break;
+			case CONTACT_ACCEPT:
+				handleContactAccept(data, connection);
+				break;
+			case CONTACT_REJECT:
+				handleContactReject(data, connection);
+				break;
 			case PING:
 				connection.send(new ChatPacket(MessageType.PONG));
 				break;
@@ -270,18 +279,33 @@ public class PacketRouter {
 		}
 
 		String receiverName = data.optString("receiver_name", "");
+		String content = data.optString("content", "");
 
 		JSONObject payload = new JSONObject();
 		payload.put("sender_id", connection.getUserId());
 		payload.put("sender_name", connection.getUsername());
-		payload.put("content", data.optString("content", ""));
+		payload.put("content", content);
 		payload.put("timestamp", System.currentTimeMillis());
 
 		ChatPacket packet = new ChatPacket(MessageType.TEXT_MESSAGE, payload);
+		
 		if (receiverName != null && !receiverName.isEmpty()) {
 			ClientConnection receiver = findByUsername(receiverName);
 			if (receiver != null) {
+				// Send the message
 				receiver.send(packet);
+				
+				// Also send a notification
+				JSONObject notification = new JSONObject();
+				notification.put("type", "message");
+				notification.put("title", "New Message from " + connection.getUsername());
+				notification.put("message", content.length() > 50 ? content.substring(0, 50) + "..." : content);
+				notification.put("sender_id", connection.getUserId());
+				notification.put("sender_name", connection.getUsername());
+
+				ChatPacket notifPacket = new ChatPacket(MessageType.TEXT_MESSAGE);
+				notifPacket.setData(notification);
+				receiver.send(notifPacket);
 			} else {
 				sendError(connection, "Utilisateur hors ligne");
 			}
@@ -324,6 +348,90 @@ public class PacketRouter {
 		if (connection.isAuthenticated()) {
 			connectedUsers.remove(connection.getUserId());
 			broadcastPresence(connection.getUserId(), "offline");
+		}
+	}
+
+	private void handleContactRequest(JSONObject data, ClientConnection connection) {
+		if (!connection.isAuthenticated()) {
+			return;
+		}
+
+		int requesterId = connection.getUserId();
+		int targetId = data.optInt("contact_id", -1);
+
+		if (targetId == -1 || targetId == requesterId) {
+			return;
+		}
+
+		// Send notification to target user if connected
+		ClientConnection targetConnection = connectedUsers.get(targetId);
+		if (targetConnection != null && targetConnection.isAuthenticated()) {
+			JSONObject notification = new JSONObject();
+			notification.put("type", "contact_request");
+			notification.put("title", "Contact Request");
+			notification.put("message", connection.getUsername() + " wants to add you as contact");
+			notification.put("requester_id", requesterId);
+			notification.put("requester_name", connection.getUsername());
+
+			ChatPacket notifPacket = new ChatPacket(MessageType.CONTACT_REQUEST);
+			notifPacket.setData(notification);
+			targetConnection.send(notifPacket);
+		}
+	}
+
+	private void handleContactAccept(JSONObject data, ClientConnection connection) {
+		if (!connection.isAuthenticated()) {
+			return;
+		}
+
+		int acceptorId = connection.getUserId();
+		int requesterId = data.optInt("requester_id", -1);
+
+		if (requesterId == -1) {
+			return;
+		}
+
+		// Send notification to requester if connected
+		ClientConnection requesterConnection = connectedUsers.get(requesterId);
+		if (requesterConnection != null && requesterConnection.isAuthenticated()) {
+			JSONObject notification = new JSONObject();
+			notification.put("type", "contact_accepted");
+			notification.put("title", "Contact Accepted");
+			notification.put("message", connection.getUsername() + " accepted your contact request");
+			notification.put("acceptor_id", acceptorId);
+			notification.put("acceptor_name", connection.getUsername());
+
+			ChatPacket notifPacket = new ChatPacket(MessageType.CONTACT_ACCEPT);
+			notifPacket.setData(notification);
+			requesterConnection.send(notifPacket);
+		}
+	}
+
+	private void handleContactReject(JSONObject data, ClientConnection connection) {
+		if (!connection.isAuthenticated()) {
+			return;
+		}
+
+		int rejecterId = connection.getUserId();
+		int requesterId = data.optInt("requester_id", -1);
+
+		if (requesterId == -1) {
+			return;
+		}
+
+		// Send notification to requester if connected
+		ClientConnection requesterConnection = connectedUsers.get(requesterId);
+		if (requesterConnection != null && requesterConnection.isAuthenticated()) {
+			JSONObject notification = new JSONObject();
+			notification.put("type", "contact_rejected");
+			notification.put("title", "Contact Rejected");
+			notification.put("message", connection.getUsername() + " rejected your contact request");
+			notification.put("rejecter_id", rejecterId);
+			notification.put("rejecter_name", connection.getUsername());
+
+			ChatPacket notifPacket = new ChatPacket(MessageType.CONTACT_REJECT);
+			notifPacket.setData(notification);
+			requesterConnection.send(notifPacket);
 		}
 	}
 
